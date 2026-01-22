@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+ENV/
+env/
+.venv/
+
+# Environment files (secrets should use fly secrets)
+.env
+.env.local
+.env.*.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Git
+.git/
+.gitignore
+
+# Claude
+.claude/
+
+# Misc
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Test files
+tests/
+pytest_cache/
+.coverage
+htmlcov/
