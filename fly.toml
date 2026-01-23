@@ -2,7 +2,7 @@
 # See https://fly.io/docs/reference/configuration/
 
 app = "touchstone-agent"
-primary_region = "lax"
+primary_region = "syd"
 
 [build]
 
@@ -31,3 +31,7 @@ primary_region = "lax"
 
 [env]
   PORT = "8000"
+  HOST = "0.0.0.0"
+  ENV = "production"
+  API_URL = "https://touchstone-agent.fly.dev"
+  CORS_ORIGINS = "*"

@@ -2,37 +2,31 @@
 FastAPI HTTP server for TouchStone Agent Backend.
 
 Provides REST API endpoints for the iOS app to communicate with the
-Claude Agent SDK-powered assistant.
+Claude API-powered assistant.
 """
 
-import asyncio
 import json
+import logging
 import os
 import re
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import AsyncGenerator
 
+logger = logging.getLogger(__name__)
+
+import anthropic
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
 from sse_starlette.sse import EventSourceResponse
 
-from claude_agent_sdk import (
-    ClaudeSDKClient,
-    ClaudeAgentOptions,
-    AssistantMessage,
-    ResultMessage,
-    TextBlock,
-    ToolUseBlock,
-)
-
-from agents import TOUCHSTONE_AGENTS
+from agents import TOUCHSTONE_AGENTS, get_tools
 from schemas import (
     ChatRequest,
     ChatResponse,
+    ConfigResponse,
     ConversationState,
     DailyBriefing,
     HealthResponse,
@@ -42,12 +36,23 @@ from schemas import (
     PendingProject,
     PendingStone,
     StoneSummary,
-    StreamChunk,
     UserContext,
 )
 
-# Load environment variables
 load_dotenv()
+
+# ============================================================================
+# CONFIGURATION
+# ============================================================================
+
+PORT = int(os.getenv("PORT", "8000"))
+HOST = os.getenv("HOST", "0.0.0.0")
+CORS_ORIGINS = os.getenv("CORS_ORIGINS", "*").split(",")
+API_URL = os.getenv("API_URL", f"http://localhost:{PORT}")
+
+# Model configuration
+DEFAULT_MODEL = "claude-sonnet-4-5-20250514"
+MAX_TOKENS = 4096
 
 
 # ============================================================================
@@ -143,20 +148,20 @@ You respond: "I'll add Church for tomorrow at 5 PM. Does a 1-hour duration work,
 ## Phase Mode Archetypes
 
 1. **LAB** (Creative/Research): Exploratory work where the destination is unclear
-   - Phases: Exploration → Bricklaying → Refining
-   - Example time budgets: 2h → 3h → 2h
+   - Phases: Exploration -> Bricklaying -> Refining
+   - Example time budgets: 2h -> 3h -> 2h
 
 2. **HUNT** (Bureaucratic): Clear deliverable with known steps
-   - Phases: Audit → Gathering → Execution
-   - Example time budgets: 1h → 2h → 3h
+   - Phases: Audit -> Gathering -> Execution
+   - Example time budgets: 1h -> 2h -> 3h
 
 3. **SPIRAL** (Learning): Acquiring and applying new knowledge
-   - Phases: Input → Output → Reflection
-   - Example time budgets: 3h → 2h → 1h
+   - Phases: Input -> Output -> Reflection
+   - Example time budgets: 3h -> 2h -> 1h
 
 4. **BUILD** (Engineering): Creating something technical
-   - Phases: Specification → Dependencies → Assembly → Testing
-   - Example time budgets: 1h → 1h → 4h → 2h
+   - Phases: Specification -> Dependencies -> Assembly -> Testing
+   - Example time budgets: 1h -> 1h -> 4h -> 2h
 
 ## Example Conversations
 
@@ -215,11 +220,11 @@ Assistant: "Tax filing is perfect for Milestone Mode - clear deliverables you ca
 - Use sensible defaults so user can just say "Yes" to confirm
 
 ## Time Parsing
-- "at 3" or "at 3pm" → "15:00"
-- "tomorrow" → calculate the actual date
-- "Thursday" → calculate the actual date (today is in the context)
-- "morning" → "09:00", "evening" → "18:00"
-- Duration not specified → default to 1 hour
+- "at 3" or "at 3pm" -> "15:00"
+- "tomorrow" -> calculate the actual date
+- "Thursday" -> calculate the actual date (today is in the context)
+- "morning" -> "09:00", "evening" -> "18:00"
+- Duration not specified -> default to 1 hour
 
 ## Important: Propose with Defaults
 When the user mentions an event or project:
@@ -246,51 +251,249 @@ Be conversational and helpful. ALWAYS include JSON when proposing - don't wait u
 # ============================================================================
 
 class SessionManager:
-    """Manages active Claude SDK sessions."""
+    """Manages active conversation sessions with message history and TTL."""
 
-    def __init__(self):
-        self.sessions: dict[str, ClaudeSDKClient] = {}
-        self.session_state: dict[str, dict] = {}  # Track pending actions per session
+    def __init__(self, ttl_minutes: int = 60):
+        self.sessions: dict[str, dict] = {}
+        self.ttl = timedelta(minutes=ttl_minutes)
 
-    async def get_or_create_session(self, session_id: str | None) -> tuple[str, ClaudeSDKClient]:
+    def _cleanup_expired(self) -> None:
+        """Remove expired sessions."""
+        now = datetime.now()
+        expired = [
+            sid for sid, data in self.sessions.items()
+            if now - data.get("last_access", now) > self.ttl
+        ]
+        for sid in expired:
+            del self.sessions[sid]
+        if expired:
+            logger.info(f"Cleaned up {len(expired)} expired sessions")
+
+    def get_or_create_session(self, session_id: str | None) -> tuple[str, list[dict]]:
         """Get existing session or create a new one."""
+        self._cleanup_expired()
+
         if session_id and session_id in self.sessions:
-            return session_id, self.sessions[session_id]
+            self.sessions[session_id]["last_access"] = datetime.now()
+            return session_id, self.sessions[session_id]["messages"]
 
-        # Create new session
         new_id = str(uuid.uuid4())
-        options = ClaudeAgentOptions(
-            system_prompt=TOUCHSTONE_SYSTEM_PROMPT,
-            allowed_tools=["Task", "AskUserQuestion"],
-            agents=TOUCHSTONE_AGENTS,
-            permission_mode="acceptEdits",
-        )
-        client = ClaudeSDKClient(options=options)
-        await client.connect()
-
-        self.sessions[new_id] = client
-        self.session_state[new_id] = {
+        self.sessions[new_id] = {
+            "messages": [],
             "pending_actions": [],
             "conversation_state": ConversationState.INITIAL,
+            "created_at": datetime.now(),
+            "last_access": datetime.now(),
         }
-        return new_id, client
+        return new_id, self.sessions[new_id]["messages"]
 
-    async def close_session(self, session_id: str):
+    def add_message(self, session_id: str, role: str, content: str | list) -> None:
+        """Add a message to the session history."""
+        if session_id in self.sessions:
+            self.sessions[session_id]["messages"].append({
+                "role": role,
+                "content": content
+            })
+
+    def get_state(self, session_id: str) -> dict:
+        """Get the session state."""
+        if session_id in self.sessions:
+            return self.sessions[session_id]
+        return {"pending_actions": [], "conversation_state": ConversationState.INITIAL}
+
+    def update_state(self, session_id: str, pending_actions: list, state: ConversationState) -> None:
+        """Update session state."""
+        if session_id in self.sessions:
+            self.sessions[session_id]["pending_actions"] = pending_actions
+            self.sessions[session_id]["conversation_state"] = state
+
+    def close_session(self, session_id: str) -> None:
         """Close and remove a session."""
         if session_id in self.sessions:
-            await self.sessions[session_id].disconnect()
             del self.sessions[session_id]
-        if session_id in self.session_state:
-            del self.session_state[session_id]
 
-    async def cleanup_all(self):
+    def cleanup_all(self) -> None:
         """Close all sessions."""
-        for session_id in list(self.sessions.keys()):
-            await self.close_session(session_id)
+        self.sessions.clear()
 
 
-# Global session manager
 session_manager = SessionManager()
+
+
+# ============================================================================
+# CLAUDE API CLIENT
+# ============================================================================
+
+def get_client() -> anthropic.AsyncAnthropic:
+    """Get an async Anthropic client."""
+    api_key = os.getenv("ANTHROPIC_API_KEY")
+    if not api_key:
+        raise RuntimeError("ANTHROPIC_API_KEY environment variable is not set")
+    return anthropic.AsyncAnthropic()
+
+
+async def call_agent(
+    client: anthropic.AsyncAnthropic,
+    messages: list[dict],
+    system_prompt: str,
+    model: str = DEFAULT_MODEL,
+    tools: list[dict] | None = None,
+) -> tuple[str, list[dict]]:
+    """
+    Call the Claude API and handle the response.
+
+    Returns:
+        Tuple of (response_text, tool_calls)
+    """
+    kwargs = {
+        "model": model,
+        "max_tokens": MAX_TOKENS,
+        "system": system_prompt,
+        "messages": messages,
+    }
+
+    if tools:
+        kwargs["tools"] = tools
+
+    response = await client.messages.create(**kwargs)
+
+    response_text = ""
+    tool_calls = []
+
+    for block in response.content:
+        if block.type == "text":
+            response_text += block.text
+        elif block.type == "tool_use":
+            tool_calls.append({
+                "id": block.id,
+                "name": block.name,
+                "input": block.input
+            })
+
+    return response_text, tool_calls
+
+
+async def call_subagent(
+    client: anthropic.AsyncAnthropic,
+    agent_name: str,
+    user_message: str,
+    context: str,
+) -> str:
+    """
+    Call a specialized sub-agent and return its response.
+    """
+    agent_config = TOUCHSTONE_AGENTS.get(agent_name)
+    if not agent_config:
+        return f"Unknown agent: {agent_name}"
+
+    messages = [{"role": "user", "content": f"{context}\n\nUser request: {user_message}"}]
+
+    response_text, _ = await call_agent(
+        client=client,
+        messages=messages,
+        system_prompt=agent_config.prompt,
+        model=agent_config.model,
+        tools=None,
+    )
+
+    return response_text
+
+
+async def process_with_tools(
+    client: anthropic.AsyncAnthropic,
+    session_id: str,
+    user_message: str,
+    context_str: str | None = None,
+) -> str:
+    """
+    Process a user message with tool handling.
+
+    Implements a simple agent loop that:
+    1. Sends message to Claude with tools
+    2. If Claude wants to use a tool, execute it and continue
+    3. Return the final response
+    """
+    messages = session_manager.sessions[session_id]["messages"].copy()
+
+    enhanced_message = user_message
+    if context_str:
+        enhanced_message = f"{user_message}\n\n[Context: {context_str}]"
+
+    messages.append({"role": "user", "content": enhanced_message})
+    session_manager.add_message(session_id, "user", enhanced_message)
+
+    tools = get_tools()
+    max_iterations = 5
+    iteration = 0
+    final_response = ""
+
+    while iteration < max_iterations:
+        iteration += 1
+
+        response_text, tool_calls = await call_agent(
+            client=client,
+            messages=messages,
+            system_prompt=TOUCHSTONE_SYSTEM_PROMPT,
+            model=DEFAULT_MODEL,
+            tools=tools,
+        )
+
+        if not tool_calls:
+            final_response = response_text
+            break
+
+        assistant_content = []
+        if response_text:
+            assistant_content.append({"type": "text", "text": response_text})
+
+        for tool_call in tool_calls:
+            assistant_content.append({
+                "type": "tool_use",
+                "id": tool_call["id"],
+                "name": tool_call["name"],
+                "input": tool_call["input"]
+            })
+
+        messages.append({"role": "assistant", "content": assistant_content})
+
+        tool_results = []
+        for tool_call in tool_calls:
+            tool_name = tool_call["name"]
+            tool_input = tool_call["input"]
+
+            if tool_name == "delegate_to_agent":
+                agent_name = tool_input.get("agent_name")
+                agent_context = tool_input.get("context", "")
+                result = await call_subagent(client, agent_name, user_message, agent_context)
+            elif tool_name == "ask_user_question":
+                question = tool_input.get("question", "")
+                options = tool_input.get("options", [])
+                if options:
+                    options_str = "\n".join(f"  {i+1}. {opt}" for i, opt in enumerate(options))
+                    result = f"{question}\n{options_str}"
+                else:
+                    result = question
+            else:
+                result = f"Unknown tool: {tool_name}"
+
+            tool_results.append({
+                "type": "tool_result",
+                "tool_use_id": tool_call["id"],
+                "content": result
+            })
+
+        messages.append({"role": "user", "content": tool_results})
+
+        if tool_calls and any(tc["name"] == "delegate_to_agent" for tc in tool_calls):
+            for tr in tool_results:
+                if tr["content"] and not tr["content"].startswith("Unknown"):
+                    final_response = tr["content"]
+                    break
+            break
+
+    session_manager.add_message(session_id, "assistant", final_response)
+
+    return final_response
 
 
 # ============================================================================
@@ -301,8 +504,7 @@ session_manager = SessionManager()
 async def lifespan(app: FastAPI):
     """Manage app lifecycle."""
     yield
-    # Cleanup on shutdown
-    await session_manager.cleanup_all()
+    session_manager.cleanup_all()
 
 
 app = FastAPI(
@@ -312,11 +514,12 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS for iOS app
+# CORS: allow_credentials=True is incompatible with allow_origins=["*"]
+is_wildcard_cors = CORS_ORIGINS == ["*"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # In production, restrict this
-    allow_credentials=True,
+    allow_origins=["*"] if is_wildcard_cors else CORS_ORIGINS,
+    allow_credentials=not is_wildcard_cors,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -332,6 +535,12 @@ async def health_check():
     return HealthResponse(status="ok", version="1.0.0")
 
 
+@app.get("/config", response_model=ConfigResponse)
+async def get_config():
+    """Get public server configuration."""
+    return ConfigResponse(api_url=API_URL, version="1.0.0")
+
+
 @app.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest):
     """
@@ -343,50 +552,25 @@ async def chat(request: ChatRequest):
     3. Include any pending actions for UI preview (Phase 2)
     """
     try:
-        session_id, client = await session_manager.get_or_create_session(request.session_id)
+        session_id, _ = session_manager.get_or_create_session(request.session_id)
 
-        # Add context to the message if provided
-        enhanced_message = request.message
+        context_str = None
         if request.context:
             context_str = _format_context(request.context)
-            enhanced_message = f"{request.message}\n\n[Context: {context_str}]"
 
-        # Send query to Claude
-        await client.query(enhanced_message)
+        client = get_client()
+        response_text = await process_with_tools(client, session_id, request.message, context_str)
 
-        # Collect response
-        response_text = ""
-        async for msg in client.receive_response():
-            if isinstance(msg, AssistantMessage):
-                for block in msg.content:
-                    if isinstance(block, TextBlock):
-                        response_text += block.text
-                    elif isinstance(block, ToolUseBlock):
-                        # Tool use is handled by the SDK
-                        pass
-            elif isinstance(msg, ResultMessage):
-                if msg.is_error:
-                    raise HTTPException(status_code=500, detail=f"Agent error: {msg.result}")
-
-        # Parse response for pending actions (Phase 2)
-        print(f"DEBUG SERVER: User message: {request.message}")
-        print(f"DEBUG SERVER: Agent response: {response_text[:500]}...")
         pending_actions, state = _parse_pending_actions(response_text, request.message)
-        print(f"DEBUG SERVER: Parsed {len(pending_actions)} pending actions, state={state}")
 
-        # When user confirms, preserve the previously stored pending actions
-        # (the confirmation response won't have JSON, but we still need the actions)
         if state == ConversationState.CONFIRMED and not pending_actions:
-            previous_actions = session_manager.session_state[session_id].get("pending_actions", [])
+            previous_state = session_manager.get_state(session_id)
+            previous_actions = previous_state.get("pending_actions", [])
             if previous_actions:
                 pending_actions = previous_actions
-                print(f"DEBUG SERVER: Using {len(pending_actions)} previously stored pending actions for confirmation")
 
-        # Update session state
-        session_manager.session_state[session_id]["pending_actions"] = pending_actions
-        session_manager.session_state[session_id]["conversation_state"] = state
+        session_manager.update_state(session_id, pending_actions, state)
 
-        # Generate suggestions based on context
         suggestions = _generate_suggestions(response_text, state)
 
         return ChatResponse(
@@ -396,12 +580,20 @@ async def chat(request: ChatRequest):
             confirmation_required=len(pending_actions) > 0 and state == ConversationState.INITIAL,
             conversation_state=state,
             suggestions=suggestions,
-            actions=[],  # Legacy field
+            actions=[],
             suggested_followup=suggestions[0] if suggestions else None,
         )
 
+    except anthropic.APIError as e:
+        logger.exception("Claude API error in chat endpoint")
+        if os.getenv("ENV") == "development":
+            raise HTTPException(status_code=500, detail=f"Claude API error: {str(e)}")
+        raise HTTPException(status_code=500, detail="AI service temporarily unavailable")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Unexpected error in chat endpoint")
+        if os.getenv("ENV") == "development":
+            raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="An internal error occurred")
 
 
 @app.get("/chat/stream")
@@ -414,39 +606,48 @@ async def chat_stream(
     """
     async def event_generator() -> AsyncGenerator[dict, None]:
         try:
-            sid, client = await session_manager.get_or_create_session(session_id)
+            sid, _ = session_manager.get_or_create_session(session_id)
+            messages = session_manager.sessions[sid]["messages"].copy()
+            messages.append({"role": "user", "content": message})
+            session_manager.add_message(sid, "user", message)
 
-            await client.query(message)
+            client = get_client()
 
-            async for msg in client.receive_response():
-                if isinstance(msg, AssistantMessage):
-                    for block in msg.content:
-                        if isinstance(block, TextBlock):
-                            yield {
-                                "event": "message",
-                                "data": json.dumps({
-                                    "text": block.text,
-                                    "done": False,
-                                }),
-                            }
-                        elif isinstance(block, ToolUseBlock):
-                            yield {
-                                "event": "tool",
-                                "data": json.dumps({
-                                    "text": f"[Using {block.name}...]",
-                                    "done": False,
-                                }),
-                            }
-                elif isinstance(msg, ResultMessage):
+            full_response = ""
+            async with client.messages.stream(
+                model=DEFAULT_MODEL,
+                max_tokens=MAX_TOKENS,
+                system=TOUCHSTONE_SYSTEM_PROMPT,
+                messages=messages,
+            ) as stream:
+                async for text in stream.text_stream:
+                    full_response += text
                     yield {
-                        "event": "done",
+                        "event": "message",
                         "data": json.dumps({
-                            "done": True,
-                            "session_id": sid,
+                            "text": text,
+                            "done": False,
                         }),
                     }
-                    break
 
+            session_manager.add_message(sid, "assistant", full_response)
+
+            yield {
+                "event": "done",
+                "data": json.dumps({
+                    "done": True,
+                    "session_id": sid,
+                }),
+            }
+
+        except anthropic.APIError as e:
+            yield {
+                "event": "error",
+                "data": json.dumps({
+                    "error": f"Claude API error: {str(e)}",
+                    "done": True,
+                }),
+            }
         except Exception as e:
             yield {
                 "event": "error",
@@ -468,7 +669,6 @@ async def get_daily_briefing(
 
     Returns a greeting, today's stones, and suggestions.
     """
-    # Parse context if provided
     user_context = None
     if context:
         try:
@@ -476,7 +676,6 @@ async def get_daily_briefing(
         except Exception:
             pass
 
-    # Generate briefing
     hour = datetime.now().hour
     if hour < 12:
         greeting = "Good morning"
@@ -490,19 +689,17 @@ async def get_daily_briefing(
     if user_context:
         stones_today = user_context.stones_today
         free_hours = user_context.free_hours_today
-        greeting = f"{greeting}. You have {len(stones_today)} stone{'s' if len(stones_today) != 1 else ''} today and about {free_hours:.1f} hours of free time."
+        stone_word = "stone" if len(stones_today) == 1 else "stones"
+        greeting = f"{greeting}. You have {len(stones_today)} {stone_word} today and about {free_hours:.1f} hours of free time."
 
-    # Suggest focus based on context
     suggested_focus = None
     if user_context and user_context.projects:
-        # Find project with highest pressure (closest deadline, least progress)
         projects_with_deadlines = [p for p in user_context.projects if p.deadline]
         if projects_with_deadlines:
             suggested_focus = f"Consider focusing on '{projects_with_deadlines[0].title}' which has an upcoming deadline."
         elif user_context.projects:
             suggested_focus = f"You could continue working on '{user_context.projects[0].title}'."
 
-    # Generate nudge
     nudge = None
     if free_hours >= 2:
         nudge = "You have enough time for a deep work session today."
@@ -549,7 +746,6 @@ def _parse_pending_actions(response: str, user_message: str) -> tuple[list[Pendi
     pending_actions = []
     state = ConversationState.INITIAL
 
-    # Check for confirmation indicators in user message
     confirm_patterns = ["yes", "looks good", "save", "confirm", "add them", "that's right", "correct", "all set"]
     cancel_patterns = ["cancel", "never mind", "forget it", "no,"]
     refine_patterns = ["actually", "change", "instead", "no the"]
@@ -563,18 +759,13 @@ def _parse_pending_actions(response: str, user_message: str) -> tuple[list[Pendi
     elif any(p in user_lower for p in refine_patterns):
         state = ConversationState.REFINING
 
-    # Parse events from response text
-    # Look for patterns like "Event Name: 10:00 AM - 11:00 AM" or "- Event at 3pm"
     pending_actions = _extract_events_from_response(response)
 
-    # If we found events and the response asks for confirmation
     if pending_actions and any(phrase in response.lower() for phrase in ["does this look", "should i add", "look right", "confirm", "would you like"]):
-        state = ConversationState.INITIAL  # Waiting for confirmation
+        state = ConversationState.INITIAL
 
-    # If response says "all set" or similar confirmation phrases, mark as confirmed
     response_lower = response.lower()
     if any(phrase in response_lower for phrase in ["all set", "i've added", "here's what i'm adding", "adding the following"]):
-        # If the agent is confirming it added things, set state to confirmed
         if pending_actions:
             state = ConversationState.CONFIRMED
 
@@ -590,19 +781,14 @@ def _extract_events_from_response(response: str) -> list[PendingAction]:
     - Phase Mode Projects: {"project": {"mode": "phase", "archetype": "...", "phases": [...]}}
     - Milestone Mode Projects: {"project": {"mode": "milestone", "milestones": [...]}}
     """
-    import uuid
-    import json as json_module
-
     pending_actions = []
 
-    # Try to find JSON block in the response
     json_match = re.search(r'```json\s*(\{.*?\})\s*```', response, re.DOTALL)
 
     if json_match:
         try:
-            data = json_module.loads(json_match.group(1))
+            data = json.loads(json_match.group(1))
 
-            # Handle events
             events = data.get("events", [])
             for event in events:
                 title = event.get("title", "Untitled Event")
@@ -610,12 +796,10 @@ def _extract_events_from_response(response: str) -> list[PendingAction]:
                 start_time = event.get("start_time", "12:00")
                 end_time = event.get("end_time")
 
-                # Parse start time
                 start_parts = start_time.split(":")
                 start_hour = int(start_parts[0])
                 start_minute = int(start_parts[1]) if len(start_parts) > 1 else 0
 
-                # Parse end time (default to 1 hour after start)
                 if end_time:
                     end_parts = end_time.split(":")
                     end_hour = int(end_parts[0])
@@ -646,9 +830,7 @@ def _extract_events_from_response(response: str) -> list[PendingAction]:
                     project=None,
                     touch_log=None,
                 ))
-                print(f"DEBUG SERVER: Extracted event from JSON: {title} on {date_str} at {start_hour}:{start_minute:02d}")
 
-            # Handle project
             project_data = data.get("project")
             if project_data:
                 mode = project_data.get("mode", "phase")
@@ -657,7 +839,6 @@ def _extract_events_from_response(response: str) -> list[PendingAction]:
                 total_minutes = 0
 
                 if mode == "phase":
-                    # Phase Mode: phases with time budgets
                     for phase_data in project_data.get("phases", []):
                         phase_minutes = phase_data.get("estimated_minutes", 120)
                         total_minutes += phase_minutes
@@ -668,7 +849,6 @@ def _extract_events_from_response(response: str) -> list[PendingAction]:
                             estimated_minutes=phase_minutes,
                         ))
                 else:
-                    # Milestone Mode: checkable deliverables with time estimates
                     for i, milestone_data in enumerate(project_data.get("milestones", [])):
                         milestone_minutes = milestone_data.get("estimated_minutes", 60)
                         total_minutes += milestone_minutes
@@ -696,16 +876,9 @@ def _extract_events_from_response(response: str) -> list[PendingAction]:
                     project=pending_project,
                     touch_log=None,
                 ))
-                if mode == "phase":
-                    print(f"DEBUG SERVER: Extracted phase-mode project: {pending_project.title} ({pending_project.archetype}) with {len(phases)} phases, {total_minutes} minutes total")
-                else:
-                    print(f"DEBUG SERVER: Extracted milestone-mode project: {pending_project.title} with {len(milestones)} milestones, {total_minutes} minutes total")
 
-        except json_module.JSONDecodeError as e:
-            print(f"DEBUG SERVER: Failed to parse JSON: {e}")
-
-    if not pending_actions:
-        print("DEBUG SERVER: No JSON found, no events/projects extracted")
+        except json.JSONDecodeError as e:
+            logger.warning(f"Failed to parse JSON from response: {e}")
 
     return pending_actions
 
@@ -713,7 +886,6 @@ def _extract_events_from_response(response: str) -> list[PendingAction]:
 def _generate_suggestions(response: str, state: ConversationState) -> list[str]:
     """Generate quick reply suggestions based on context."""
     if state == ConversationState.INITIAL:
-        # Check if waiting for confirmation
         if any(phrase in response.lower() for phrase in ["does this look", "should i add", "look right"]):
             return ["Looks good", "Make changes", "Cancel"]
         return []
@@ -731,9 +903,9 @@ def run_server():
     import uvicorn
     uvicorn.run(
         "server:app",
-        host="0.0.0.0",
-        port=8000,
-        reload=True,
+        host=HOST,
+        port=PORT,
+        reload=os.getenv("ENV", "development") == "development",
         log_level="info",
     )
 
