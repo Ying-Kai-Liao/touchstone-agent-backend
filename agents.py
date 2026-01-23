@@ -86,7 +86,7 @@ PLANNER = AgentConfig(
     name="planner",
     description="Strategic project planning. Use when user wants to start a new project, break down a goal, or create a strategic plan.",
     prompt=PLANNER_PROMPT,
-    model="claude-sonnet-4-5-20250514"
+    model="claude-sonnet-4-5-20250929"
 )
 
 
