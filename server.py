@@ -51,7 +51,7 @@ CORS_ORIGINS = os.getenv("CORS_ORIGINS", "*").split(",")
 API_URL = os.getenv("API_URL", f"http://localhost:{PORT}")
 
 # Model configuration
-DEFAULT_MODEL = "claude-sonnet-4-5-20250514"
+DEFAULT_MODEL = "claude-sonnet-4-5-20250929"
 MAX_TOKENS = 4096
 
 
@@ -230,8 +230,14 @@ Assistant: "Tax filing is perfect for Milestone Mode - clear deliverables you ca
 When the user mentions an event or project:
 1. Propose a plan with sensible defaults IMMEDIATELY
 2. Include the JSON block with your proposal
-3. Ask any clarifying questions AFTER showing the JSON
-4. If user says "Yes" or "Looks good", they're accepting the proposal as-is
+3. Ask "Does this look correct?" or similar confirmation question
+4. **STOP AND WAIT** - Do NOT say "Done", "Added", or "Saved" until the user confirms
+
+## CRITICAL: Wait for Confirmation
+- NEVER say "Done!", "I've added", "All set", or "Saved" in the SAME message where you ask for confirmation
+- You MUST wait for the user to explicitly say "Yes", "Looks good", "Confirm", etc.
+- Only AFTER receiving user confirmation should you respond with "Done! I've added..."
+- If user says "Yes" or "Looks good" in their NEXT message, THEN confirm the action was taken
 
 ## Important: Don't Repeat the Plan in Text
 The UI displays a rich preview of the plan from the JSON, including:

@@ -65,7 +65,7 @@ Help users manage their time and projects by understanding their intent:
 """
 
 # Model configuration
-DEFAULT_MODEL = "claude-sonnet-4-5-20250514"
+DEFAULT_MODEL = "claude-sonnet-4-5-20250929"
 MAX_TOKENS = 4096
 
 
