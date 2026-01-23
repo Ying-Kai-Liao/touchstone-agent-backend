@@ -145,6 +145,22 @@ You respond: "I'll add Church for tomorrow at 5 PM. Does a 1-hour duration work,
 }}
 ```
 
+### For Combined Events + Project (when user mentions both)
+If the user mentions BOTH an event AND a project in one message, combine them in a single JSON block:
+```json
+{
+  "events": [
+    {"title": "Project kickoff meeting", "date": "2026-01-25", "start_time": "10:00", "end_time": "11:00"}
+  ],
+  "project": {
+    "title": "My New Project",
+    "mode": "phase",
+    "archetype": "build",
+    "phases": [...]
+  }
+}
+```
+
 ## Phase Mode Archetypes
 
 1. **LAB** (Creative/Research): Exploratory work where the destination is unclear
@@ -789,15 +805,16 @@ def _parse_pending_actions(response: str, user_message: str) -> tuple[list[Pendi
     return pending_actions, state
 
 
-def _extract_json_block(response: str) -> str | None:
+def _extract_json_block(response: str, start_pos: int = 0) -> tuple[str | None, int]:
     """
-    Extract JSON block from markdown code fence, handling nested braces.
+    Extract a single JSON block from markdown code fence, handling nested braces.
+    Returns (json_string, end_position) or (None, -1) if not found.
     """
-    start_match = re.search(r'```json\s*', response)
+    start_match = re.search(r'```json\s*', response[start_pos:])
     if not start_match:
-        return None
+        return None, -1
 
-    json_start = start_match.end()
+    json_start = start_pos + start_match.end()
 
     # Find matching closing brace by tracking depth
     brace_depth = 0
@@ -830,25 +847,42 @@ def _extract_json_block(response: str) -> str | None:
                 break
 
     if json_end is None:
-        return None
+        return None, -1
 
-    return response[json_start:json_end]
+    return response[json_start:json_end], json_end
+
+
+def _extract_all_json_blocks(response: str) -> list[str]:
+    """
+    Extract all JSON blocks from markdown code fences in the response.
+    """
+    blocks = []
+    pos = 0
+    while True:
+        json_str, end_pos = _extract_json_block(response, pos)
+        if json_str is None:
+            break
+        blocks.append(json_str)
+        pos = end_pos
+    return blocks
 
 
 def _extract_events_from_response(response: str) -> list[PendingAction]:
     """
     Extract stone events and projects from agent response.
 
-    Looks for structured JSON in the response:
+    Looks for structured JSON in the response (supports multiple JSON blocks):
     - Events: {"events": [{"title": "...", "date": "...", "start_time": "...", "end_time": "..."}]}
     - Phase Mode Projects: {"project": {"mode": "phase", "archetype": "...", "phases": [...]}}
     - Milestone Mode Projects: {"project": {"mode": "milestone", "milestones": [...]}}
+    - Combined: {"events": [...], "project": {...}}
     """
     pending_actions = []
 
-    json_str = _extract_json_block(response)
+    # Extract all JSON blocks from response (handles multiple separate blocks)
+    json_blocks = _extract_all_json_blocks(response)
 
-    if json_str:
+    for json_str in json_blocks:
         try:
             data = json.loads(json_str)
 
