@@ -556,6 +556,7 @@ async def chat(request: ChatRequest):
     1. Parse intents from the message
     2. Return a conversational response
     3. Include any pending actions for UI preview (Phase 2)
+    4. Support multi-task sessions (user can add more after confirming)
     """
     try:
         session_id, _ = session_manager.get_or_create_session(request.session_id)
@@ -568,23 +569,33 @@ async def chat(request: ChatRequest):
         response_text = await process_with_tools(client, session_id, request.message, context_str)
 
         pending_actions, state = _parse_pending_actions(response_text, request.message)
+        confirmed_actions: list[PendingAction] = []
 
+        # When user confirms, move pending to confirmed and reset state for more tasks
         if state == ConversationState.CONFIRMED and not pending_actions:
             previous_state = session_manager.get_state(session_id)
             previous_actions = previous_state.get("pending_actions", [])
             if previous_actions:
-                pending_actions = previous_actions
+                confirmed_actions = previous_actions  # Move to confirmed
+                pending_actions = []  # Clear pending
 
-        session_manager.update_state(session_id, pending_actions, state)
+        # Update session state (reset to INITIAL after confirmation to allow more tasks)
+        next_state = state
+        if state == ConversationState.CONFIRMED:
+            next_state = ConversationState.INITIAL  # Allow more tasks after confirmation
 
-        suggestions = _generate_suggestions(response_text, state)
+        session_manager.update_state(session_id, pending_actions, next_state)
+
+        # Generate suggestions based on context
+        suggestions = _generate_suggestions(response_text, state, confirmed_actions)
 
         return ChatResponse(
             message=response_text,
             session_id=session_id,
             pending_actions=pending_actions,
+            confirmed_actions=confirmed_actions,
             confirmation_required=len(pending_actions) > 0 and state == ConversationState.INITIAL,
-            conversation_state=state,
+            conversation_state=state,  # Return actual state (confirmed) for UI
             suggestions=suggestions,
             actions=[],
             suggested_followup=suggestions[0] if suggestions else None,
@@ -935,8 +946,12 @@ def _extract_events_from_response(response: str) -> list[PendingAction]:
     return pending_actions
 
 
-def _generate_suggestions(response: str, state: ConversationState) -> list[str]:
+def _generate_suggestions(response: str, state: ConversationState, confirmed_actions: list | None = None) -> list[str]:
     """Generate quick reply suggestions based on context."""
+    # After confirming actions, suggest adding more
+    if state == ConversationState.CONFIRMED and confirmed_actions:
+        return ["Add another event", "I'm done for now"]
+
     if state == ConversationState.INITIAL:
         if any(phrase in response.lower() for phrase in ["does this look", "should i add", "look right"]):
             return ["Looks good", "Make changes", "Cancel"]
