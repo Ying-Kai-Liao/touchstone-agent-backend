@@ -3,8 +3,8 @@
 # See https://fly.io/docs/reference/configuration/ for information about how to use this file.
 #
 
-app = 'touchstone-agent-backend'
-primary_region = 'syd'
+app = "touchstone-agent"
+primary_region = "syd"
 
 [build]
 

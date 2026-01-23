@@ -6,9 +6,9 @@ including Phase 2 features: pending actions, conversation state, and
 structured responses for GenUI preview.
 """
 
-from datetime import date, datetime
 from enum import Enum
 from typing import Any
+
 from pydantic import BaseModel, Field
 
 
@@ -124,8 +124,8 @@ class UserContext(BaseModel):
 
 class ChatRequest(BaseModel):
     """Request to the /chat endpoint."""
-    message: str
-    session_id: str | None = None
+    message: str = Field(..., min_length=1, max_length=10000)
+    session_id: str | None = Field(None, pattern=r'^[a-f0-9-]{36}$')
     context: UserContext | None = None
 
 
@@ -168,6 +168,12 @@ class DailyBriefing(BaseModel):
 class HealthResponse(BaseModel):
     """Response from the /health endpoint."""
     status: str = "ok"
+    version: str = "1.0.0"
+
+
+class ConfigResponse(BaseModel):
+    """Response from the /config endpoint with public configuration."""
+    api_url: str
     version: str = "1.0.0"
 
 
