@@ -51,7 +51,7 @@ CORS_ORIGINS = os.getenv("CORS_ORIGINS", "*").split(",")
 API_URL = os.getenv("API_URL", f"http://localhost:{PORT}")
 
 # Model configuration
-DEFAULT_MODEL = "claude-sonnet-4-5-20250514"
+DEFAULT_MODEL = "claude-sonnet-4-5-20250929"
 MAX_TOKENS = 4096
 
 
