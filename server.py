@@ -778,6 +778,52 @@ def _parse_pending_actions(response: str, user_message: str) -> tuple[list[Pendi
     return pending_actions, state
 
 
+def _extract_json_block(response: str) -> str | None:
+    """
+    Extract JSON block from markdown code fence, handling nested braces.
+    """
+    start_match = re.search(r'```json\s*', response)
+    if not start_match:
+        return None
+
+    json_start = start_match.end()
+
+    # Find matching closing brace by tracking depth
+    brace_depth = 0
+    in_string = False
+    escape_next = False
+    json_end = None
+
+    for i, char in enumerate(response[json_start:], start=json_start):
+        if escape_next:
+            escape_next = False
+            continue
+
+        if char == '\\' and in_string:
+            escape_next = True
+            continue
+
+        if char == '"' and not escape_next:
+            in_string = not in_string
+            continue
+
+        if in_string:
+            continue
+
+        if char == '{':
+            brace_depth += 1
+        elif char == '}':
+            brace_depth -= 1
+            if brace_depth == 0:
+                json_end = i + 1
+                break
+
+    if json_end is None:
+        return None
+
+    return response[json_start:json_end]
+
+
 def _extract_events_from_response(response: str) -> list[PendingAction]:
     """
     Extract stone events and projects from agent response.
@@ -789,11 +835,11 @@ def _extract_events_from_response(response: str) -> list[PendingAction]:
     """
     pending_actions = []
 
-    json_match = re.search(r'```json\s*(\{.*?\})\s*```', response, re.DOTALL)
+    json_str = _extract_json_block(response)
 
-    if json_match:
+    if json_str:
         try:
-            data = json.loads(json_match.group(1))
+            data = json.loads(json_str)
 
             events = data.get("events", [])
             for event in events:
