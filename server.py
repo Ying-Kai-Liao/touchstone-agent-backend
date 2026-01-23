@@ -14,7 +14,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import AsyncGenerator
 
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+)
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.DEBUG if os.getenv("ENV") == "development" else logging.INFO)
 
 import anthropic
 from dotenv import load_dotenv
@@ -361,7 +367,12 @@ async def call_agent(
     if tools:
         kwargs["tools"] = tools
 
+    logger.info(f"[API] Calling Claude API with model={model}, tools={[t['name'] for t in tools] if tools else None}")
+    logger.debug(f"[API] Messages: {messages[-1] if messages else 'empty'}")
+
     response = await client.messages.create(**kwargs)
+
+    logger.info(f"[API] Response: stop_reason={response.stop_reason}, usage={response.usage}")
 
     response_text = ""
     tool_calls = []
@@ -375,6 +386,10 @@ async def call_agent(
                 "name": block.name,
                 "input": block.input
             })
+            logger.info(f"[API] Tool call: {block.name} with input: {block.input}")
+
+    logger.info(f"[API] Response text length: {len(response_text)}, tool_calls: {len(tool_calls)}")
+    logger.debug(f"[API] Response text preview: {response_text[:500]}...")
 
     return response_text, tool_calls
 
@@ -419,7 +434,11 @@ async def process_with_tools(
     2. If Claude wants to use a tool, execute it and continue
     3. Return the final response
     """
+    logger.info(f"[PROCESS] Starting process_with_tools for session={session_id[:8]}...")
+    logger.info(f"[PROCESS] User message: {user_message[:100]}...")
+
     messages = session_manager.sessions[session_id]["messages"].copy()
+    logger.info(f"[PROCESS] Session has {len(messages)} previous messages")
 
     enhanced_message = user_message
     if context_str:
@@ -435,6 +454,7 @@ async def process_with_tools(
 
     while iteration < max_iterations:
         iteration += 1
+        logger.info(f"[PROCESS] Iteration {iteration}/{max_iterations}")
 
         response_text, tool_calls = await call_agent(
             client=client,
@@ -445,6 +465,7 @@ async def process_with_tools(
         )
 
         if not tool_calls:
+            logger.info(f"[PROCESS] No tool calls, using direct response")
             final_response = response_text
             break
 
@@ -470,7 +491,10 @@ async def process_with_tools(
             if tool_name == "delegate_to_agent":
                 agent_name = tool_input.get("agent_name")
                 agent_context = tool_input.get("context", "")
+                logger.info(f"[PROCESS] Delegating to agent: {agent_name}")
                 result = await call_subagent(client, agent_name, user_message, agent_context)
+                logger.info(f"[PROCESS] Sub-agent response length: {len(result)}")
+                logger.debug(f"[PROCESS] Sub-agent response preview: {result[:500]}...")
             elif tool_name == "ask_user_question":
                 question = tool_input.get("question", "")
                 options = tool_input.get("options", [])
@@ -479,8 +503,10 @@ async def process_with_tools(
                     result = f"{question}\n{options_str}"
                 else:
                     result = question
+                logger.info(f"[PROCESS] Ask user question: {question[:100]}...")
             else:
                 result = f"Unknown tool: {tool_name}"
+                logger.warning(f"[PROCESS] Unknown tool called: {tool_name}")
 
             tool_results.append({
                 "type": "tool_result",
@@ -494,10 +520,12 @@ async def process_with_tools(
             for tr in tool_results:
                 if tr["content"] and not tr["content"].startswith("Unknown"):
                     final_response = tr["content"]
+                    logger.info(f"[PROCESS] Using delegated response as final")
                     break
             break
 
     session_manager.add_message(session_id, "assistant", final_response)
+    logger.info(f"[PROCESS] Final response length: {len(final_response)}")
 
     return final_response
 
@@ -558,16 +586,23 @@ async def chat(request: ChatRequest):
     3. Include any pending actions for UI preview (Phase 2)
     """
     try:
+        logger.info(f"[CHAT] Received message: {request.message[:100]}...")
         session_id, _ = session_manager.get_or_create_session(request.session_id)
+        logger.info(f"[CHAT] Session ID: {session_id[:8]}...")
 
         context_str = None
         if request.context:
             context_str = _format_context(request.context)
+            logger.info(f"[CHAT] Context provided: {context_str[:100]}...")
 
         client = get_client()
         response_text = await process_with_tools(client, session_id, request.message, context_str)
 
+        logger.info(f"[CHAT] Response text: {response_text[:200]}...")
+        logger.info(f"[CHAT] Checking for JSON in response: {'```json' in response_text}")
+
         pending_actions, state = _parse_pending_actions(response_text, request.message)
+        logger.info(f"[CHAT] Parsed {len(pending_actions)} pending actions, state={state}")
 
         if state == ConversationState.CONFIRMED and not pending_actions:
             previous_state = session_manager.get_state(session_id)
@@ -778,6 +813,57 @@ def _parse_pending_actions(response: str, user_message: str) -> tuple[list[Pendi
     return pending_actions, state
 
 
+def _extract_json_block(response: str) -> str | None:
+    """
+    Extract JSON block from markdown code fence, handling nested braces.
+    """
+    # Find the start of ```json block
+    start_match = re.search(r'```json\s*', response)
+    if not start_match:
+        logger.debug("[PARSE] No ```json block found in response")
+        return None
+
+    json_start = start_match.end()
+
+    # Find matching closing ``` by tracking brace depth
+    brace_depth = 0
+    in_string = False
+    escape_next = False
+    json_end = None
+
+    for i, char in enumerate(response[json_start:], start=json_start):
+        if escape_next:
+            escape_next = False
+            continue
+
+        if char == '\\' and in_string:
+            escape_next = True
+            continue
+
+        if char == '"' and not escape_next:
+            in_string = not in_string
+            continue
+
+        if in_string:
+            continue
+
+        if char == '{':
+            brace_depth += 1
+        elif char == '}':
+            brace_depth -= 1
+            if brace_depth == 0:
+                json_end = i + 1
+                break
+
+    if json_end is None:
+        logger.warning("[PARSE] Could not find matching closing brace for JSON")
+        return None
+
+    json_str = response[json_start:json_end]
+    logger.debug(f"[PARSE] Extracted JSON: {json_str[:200]}...")
+    return json_str
+
+
 def _extract_events_from_response(response: str) -> list[PendingAction]:
     """
     Extract stone events and projects from agent response.
@@ -789,13 +875,15 @@ def _extract_events_from_response(response: str) -> list[PendingAction]:
     """
     pending_actions = []
 
-    json_match = re.search(r'```json\s*(\{.*?\})\s*```', response, re.DOTALL)
+    json_str = _extract_json_block(response)
 
-    if json_match:
+    if json_str:
         try:
-            data = json.loads(json_match.group(1))
+            data = json.loads(json_str)
+            logger.info(f"[PARSE] Successfully parsed JSON with keys: {list(data.keys())}")
 
             events = data.get("events", [])
+            logger.info(f"[PARSE] Found {len(events)} events in JSON")
             for event in events:
                 title = event.get("title", "Untitled Event")
                 date_str = event.get("date")
@@ -836,8 +924,10 @@ def _extract_events_from_response(response: str) -> list[PendingAction]:
                     project=None,
                     touch_log=None,
                 ))
+                logger.info(f"[PARSE] Created pending stone: {title} on {date_str}")
 
             project_data = data.get("project")
+            logger.info(f"[PARSE] Project data found: {project_data is not None}")
             if project_data:
                 mode = project_data.get("mode", "phase")
                 phases = []
