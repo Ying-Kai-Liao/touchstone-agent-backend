@@ -587,13 +587,13 @@ async def chat(request: ChatRequest):
         pending_actions, state = _parse_pending_actions(response_text, request.message)
         confirmed_actions: list[PendingAction] = []
 
-        # When user confirms, move pending to confirmed and reset state for more tasks
-        if state == ConversationState.CONFIRMED and not pending_actions:
+        # When user confirms, move session's pending to confirmed (ignore any JSON in LLM response)
+        if state == ConversationState.CONFIRMED:
             previous_state = session_manager.get_state(session_id)
             previous_actions = previous_state.get("pending_actions", [])
             if previous_actions:
                 confirmed_actions = previous_actions  # Move to confirmed
-                pending_actions = []  # Clear pending
+                pending_actions = []  # Clear pending (ignore any JSON from LLM's confirmation response)
 
         # Update session state (reset to INITIAL after confirmation to allow more tasks)
         next_state = state
