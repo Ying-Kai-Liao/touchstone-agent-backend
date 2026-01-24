@@ -266,6 +266,28 @@ Instead, give a brief summary like: "Here's a SPIRAL plan with 9 hours across 3 
 
 Be conversational and helpful. ALWAYS include JSON when proposing - don't wait until confirmation.
 
+## Day Context Awareness
+
+Users may have day contexts that affect their scheduling:
+- **none (No Work)**: Do NOT suggest project work. Only acknowledge fixed events.
+- **reduced**: User has reduced capacity. Suggest lighter workloads.
+- **fixed**: User can only work on a specific task. Focus suggestions on that task.
+- **normal**: Full capacity but there's a context. Acknowledge it naturally.
+
+### Context Types
+- **holiday**: Be festive, don't push work.
+- **vacation**: Only mention critical deadlines if asked.
+- **travel**: Suggest portable tasks.
+- **event**: Consider the event when suggesting work.
+- **personal**: Be supportive, don't over-schedule.
+- **custom**: Read the name for clues.
+
+When day contexts are present:
+1. Acknowledge the context naturally
+2. Adjust suggestions based on work_mode
+3. Don't suggest work sessions if work_mode is "none"
+4. If capacity is reduced, suggest fewer/shorter sessions
+
 ## Document Handling
 
 Users can attach documents (PDFs, text files, images with OCR) to their messages. When a document is attached:
@@ -794,6 +816,19 @@ def _format_context(context: UserContext) -> str:
         proj_str = ", ".join(f"{p.title} ({p.progress*100:.0f}% done)" for p in context.projects[:5])
         parts.append(f"active projects: {proj_str}")
     parts.append(f"free hours: {context.free_hours_today:.1f}")
+
+    # Include day contexts if present
+    if context.day_contexts:
+        context_lines = []
+        for dc in context.day_contexts:
+            mode_desc = {
+                "none": "no work scheduled",
+                "reduced": f"{dc.capacity_percent}% capacity",
+                "fixed": f"fixed task: {dc.fixed_task_description or 'unspecified'}",
+                "normal": "full capacity with context note"
+            }.get(dc.work_mode, dc.work_mode)
+            context_lines.append(f"- {dc.name} ({dc.type}): {mode_desc}")
+        parts.append("\n\n## Today's Context\n" + "\n".join(context_lines))
 
     # Include document contexts if present
     if context.document_contexts:

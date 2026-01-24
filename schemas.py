@@ -115,6 +115,15 @@ class DocumentContext(BaseModel):
     extracted_text: str = Field(max_length=15000, description="Truncated to ~15k chars for API limits")
 
 
+class DayContextSummary(BaseModel):
+    """Summary of a day context affecting scheduling."""
+    name: str
+    type: str = Field(description="holiday, vacation, travel, event, personal, custom")
+    work_mode: str = Field(description="none, reduced, fixed, normal")
+    capacity_percent: int = Field(ge=0, le=100, default=100)
+    fixed_task_description: str | None = None
+
+
 class UserContext(BaseModel):
     """Context about the user's current state, sent from iOS."""
     today: str = Field(description="ISO date string")
@@ -125,6 +134,10 @@ class UserContext(BaseModel):
     document_contexts: list[DocumentContext] = Field(
         default_factory=list,
         description="Documents attached to this chat with extracted text for AI analysis"
+    )
+    day_contexts: list[DayContextSummary] = Field(
+        default_factory=list,
+        description="Day contexts (holidays, vacations, etc.) affecting today's scheduling"
     )
 
 
