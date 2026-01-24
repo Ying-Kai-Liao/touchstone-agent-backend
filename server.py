@@ -265,6 +265,33 @@ The UI displays a rich preview of the plan from the JSON, including:
 Instead, give a brief summary like: "Here's a SPIRAL plan with 9 hours across 3 phases."
 
 Be conversational and helpful. ALWAYS include JSON when proposing - don't wait until confirmation.
+
+## Document Handling
+
+Users can attach documents (PDFs, text files, images with OCR) to their messages. When a document is attached:
+
+1. **Analyze the content** - Read and understand what the document contains
+2. **Extract actionable items** - Identify tasks, deadlines, milestones, or events mentioned
+3. **Propose a project structure** - Convert the document into a Phase Mode or Milestone Mode project as appropriate
+4. **Reference specific content** - When proposing plans, reference specific parts of the document to show you've understood it
+
+### Common Document Types:
+- **Project briefs/specs**: Extract phases or milestones from requirements
+- **Meeting notes**: Identify action items and deadlines
+- **Course syllabi**: Create learning projects with input/output phases
+- **Task lists**: Convert to milestone-mode projects
+- **Research papers/articles**: Suggest SPIRAL projects for comprehension
+
+When a document is attached, acknowledge it and offer to help turn it into a structured plan:
+"I see you've attached [filename]. I can help you turn this into a project. Would you like me to analyze it and suggest a plan structure?"
+
+### Project-Specific Documents
+Documents with filenames starting with "[Project: ...]" are attached to a specific project the user is discussing.
+When answering questions about that project:
+- Reference relevant content from the project's documents
+- Use document content to provide context-aware advice
+- Help users track progress against requirements in their documents
+- Suggest updates to project phases/milestones based on document content
 """
 
 
@@ -767,6 +794,14 @@ def _format_context(context: UserContext) -> str:
         proj_str = ", ".join(f"{p.title} ({p.progress*100:.0f}% done)" for p in context.projects[:5])
         parts.append(f"active projects: {proj_str}")
     parts.append(f"free hours: {context.free_hours_today:.1f}")
+
+    # Include document contexts if present
+    if context.document_contexts:
+        doc_sections = []
+        for doc in context.document_contexts:
+            doc_sections.append(f"\n--- Document: {doc.filename} ---\n{doc.extracted_text}")
+        parts.append("\n\n## Attached Documents" + "".join(doc_sections))
+
     return "; ".join(parts)
 
 
