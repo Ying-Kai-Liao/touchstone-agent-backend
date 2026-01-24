@@ -1,5 +1,5 @@
 """
-Pydantic schemas for TouchStone Agent Backend API.
+Pydantic schemas for Sira Agent Backend API.
 
 Defines request/response models that match the iOS client expectations,
 including Phase 2 features: pending actions, conversation state, and

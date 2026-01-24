@@ -1,5 +1,5 @@
 """
-FastAPI HTTP server for TouchStone Agent Backend.
+FastAPI HTTP server for Sira Agent Backend.
 
 Provides REST API endpoints for the iOS app to communicate with the
 Claude API-powered assistant.
@@ -22,7 +22,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from sse_starlette.sse import EventSourceResponse
 
-from agents import TOUCHSTONE_AGENTS, get_tools
+from agents import SIRA_AGENTS, get_tools
 from schemas import (
     ChatRequest,
     ChatResponse,
@@ -59,7 +59,7 @@ MAX_TOKENS = 4096
 # ENHANCED SYSTEM PROMPT (Phase 2)
 # ============================================================================
 
-TOUCHSTONE_SYSTEM_PROMPT = """You are TouchStone, an AI productivity assistant using the Stones & Water philosophy.
+SIRA_SYSTEM_PROMPT = """You are Sira, an AI productivity assistant using the Stones & Water philosophy.
 
 ## Core Concepts
 - **Stones**: Fixed events that cannot be moved (meetings, appointments, commitments)
@@ -431,7 +431,7 @@ async def call_subagent(
     """
     Call a specialized sub-agent and return its response.
     """
-    agent_config = TOUCHSTONE_AGENTS.get(agent_name)
+    agent_config = SIRA_AGENTS.get(agent_name)
     if not agent_config:
         return f"Unknown agent: {agent_name}"
 
@@ -482,7 +482,7 @@ async def process_with_tools(
         response_text, tool_calls = await call_agent(
             client=client,
             messages=messages,
-            system_prompt=TOUCHSTONE_SYSTEM_PROMPT,
+            system_prompt=SIRA_SYSTEM_PROMPT,
             model=DEFAULT_MODEL,
             tools=tools,
         )
@@ -557,7 +557,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="TouchStone Agent Backend",
+    title="Sira Agent Backend",
     description="AI-powered productivity assistant using the Stones & Water philosophy",
     version="1.0.0",
     lifespan=lifespan,
@@ -677,7 +677,7 @@ async def chat_stream(
             async with client.messages.stream(
                 model=DEFAULT_MODEL,
                 max_tokens=MAX_TOKENS,
-                system=TOUCHSTONE_SYSTEM_PROMPT,
+                system=SIRA_SYSTEM_PROMPT,
                 messages=messages,
             ) as stream:
                 async for text in stream.text_stream:
