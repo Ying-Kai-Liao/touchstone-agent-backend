@@ -144,6 +144,7 @@ class ChatResponse(BaseModel):
 
     # Phase 2: Pending actions for GenUI preview
     pending_actions: list[PendingAction] = []
+    confirmed_actions: list[PendingAction] = []  # Actions just confirmed (for multi-task flow)
     confirmation_required: bool = False
     conversation_state: ConversationState = ConversationState.INITIAL
 
