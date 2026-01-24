@@ -1,5 +1,5 @@
 """
-Pydantic schemas for TouchStone Agent Backend API.
+Pydantic schemas for Sira Agent Backend API.
 
 Defines request/response models that match the iOS client expectations,
 including Phase 2 features: pending actions, conversation state, and
@@ -109,6 +109,12 @@ class StoneSummary(BaseModel):
     end_minute: int
 
 
+class DocumentContext(BaseModel):
+    """Document attached to the chat request with extracted text."""
+    filename: str
+    extracted_text: str = Field(max_length=15000, description="Truncated to ~15k chars for API limits")
+
+
 class UserContext(BaseModel):
     """Context about the user's current state, sent from iOS."""
     today: str = Field(description="ISO date string")
@@ -116,6 +122,10 @@ class UserContext(BaseModel):
     projects: list[ProjectSummary] = []
     stones_today: list[StoneSummary] = []
     free_hours_today: float = 8.0
+    document_contexts: list[DocumentContext] = Field(
+        default_factory=list,
+        description="Documents attached to this chat with extracted text for AI analysis"
+    )
 
 
 # ============================================================================

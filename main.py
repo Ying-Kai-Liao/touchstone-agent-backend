@@ -1,5 +1,5 @@
 """
-TouchStone Agent Backend using Claude API.
+Sira Agent Backend using Claude API.
 
 A conversational AI productivity assistant using the Stones & Water philosophy.
 Uses the Anthropic Python SDK for direct Claude API access.
@@ -13,7 +13,7 @@ from typing import AsyncIterator
 import anthropic
 from dotenv import load_dotenv
 
-from agents import TOUCHSTONE_AGENTS, get_tools
+from agents import SIRA_AGENTS, get_tools
 
 load_dotenv()
 
@@ -22,7 +22,7 @@ load_dotenv()
 # SYSTEM PROMPT
 # ============================================================================
 
-TOUCHSTONE_SYSTEM_PROMPT = """You are TouchStone, an AI productivity assistant using the Stones & Water philosophy.
+SIRA_SYSTEM_PROMPT = """You are Sira, an AI productivity assistant using the Stones & Water philosophy.
 
 ## Core Concepts
 - **Stones**: Fixed events that cannot be moved (meetings, appointments, commitments)
@@ -73,16 +73,16 @@ MAX_TOKENS = 4096
 # TOUCHSTONE CLIENT
 # ============================================================================
 
-class TouchStoneClient:
+class SiraClient:
     """
-    TouchStone productivity assistant using Claude API.
+    Sira productivity assistant using Claude API.
 
     Maintains conversation context across multiple exchanges for natural
     back-and-forth interactions.
     """
 
     def __init__(self):
-        """Initialize the TouchStone client."""
+        """Initialize the Sira client."""
         self.client: anthropic.AsyncAnthropic | None = None
         self.messages: list[dict] = []
 
@@ -115,7 +115,7 @@ class TouchStoneClient:
         async with self.client.messages.stream(
             model=DEFAULT_MODEL,
             max_tokens=MAX_TOKENS,
-            system=TOUCHSTONE_SYSTEM_PROMPT,
+            system=SIRA_SYSTEM_PROMPT,
             messages=self.messages,
         ) as stream:
             async for text in stream.text_stream:
@@ -139,7 +139,7 @@ class TouchStoneClient:
             chunks.append(chunk)
         return "".join(chunks)
 
-    async def __aenter__(self) -> "TouchStoneClient":
+    async def __aenter__(self) -> "SiraClient":
         """Async context manager entry."""
         await self.connect()
         return self
@@ -154,15 +154,15 @@ class TouchStoneClient:
 # ============================================================================
 
 async def interactive_cli():
-    """Run an interactive CLI session with TouchStone."""
+    """Run an interactive CLI session with Sira."""
     print("=" * 60)
-    print("TouchStone - AI Productivity Assistant")
+    print("Sira - AI Productivity Assistant")
     print("=" * 60)
     print("\nUsing the Stones & Water philosophy to help you manage time.")
     print("Type 'quit' or 'exit' to end the session.")
     print("Type 'new' to start a fresh conversation.\n")
 
-    async with TouchStoneClient() as client:
+    async with SiraClient() as client:
         while True:
             try:
                 user_input = input("You: ").strip()
@@ -180,7 +180,7 @@ async def interactive_cli():
                     print("\n[Started new conversation]\n")
                     continue
 
-                print("\nTouchStone: ", end="", flush=True)
+                print("\nSira: ", end="", flush=True)
 
                 async for chunk in client.chat(user_input):
                     print(chunk, end="", flush=True)
@@ -202,7 +202,7 @@ async def interactive_cli():
 
 async def single_query(prompt: str) -> str:
     """
-    Run a single query against TouchStone.
+    Run a single query against Sira.
 
     Args:
         prompt: The user's prompt
@@ -210,7 +210,7 @@ async def single_query(prompt: str) -> str:
     Returns:
         The complete response
     """
-    async with TouchStoneClient() as client:
+    async with SiraClient() as client:
         return await client.chat_complete(prompt)
 
 
@@ -229,9 +229,9 @@ def type_effect(text: str, delay: float = 0.02):
 def demo_session():
     """Run a simulated demo session without API calls."""
     print("\n" + "=" * 60)
-    print("TouchStone Agent - Demo Mode")
+    print("Sira Agent - Demo Mode")
     print("=" * 60)
-    print("\nThis is a simulated session showing TouchStone capabilities.\n")
+    print("\nThis is a simulated session showing Sira capabilities.\n")
     time.sleep(1)
 
     conversations = [
@@ -274,7 +274,7 @@ Phase 3: Polish (2 sessions)
 - Session 8: Import/export data
 - Session 9: UI polish & testing
 
-Want me to save this plan to TouchStone?"""
+Want me to save this plan to Sira?"""
         },
         {
             "user": "Yes, save it",
@@ -311,7 +311,7 @@ Your water flows around your stones. Ready to start?"""
         print(f"You: {turn['user']}")
         time.sleep(0.5)
 
-        print("\nTouchStone: ", end="")
+        print("\nSira: ", end="")
         type_effect(turn["agent"], delay=0.008)
         print()
 
@@ -331,26 +331,26 @@ Your water flows around your stones. Ready to start?"""
 # ============================================================================
 
 async def example_conversation():
-    """Demonstrate a multi-turn conversation with TouchStone (requires API)."""
+    """Demonstrate a multi-turn conversation with Sira (requires API)."""
     print("=" * 60)
-    print("TouchStone - Live Conversation")
+    print("Sira - Live Conversation")
     print("=" * 60)
 
-    async with TouchStoneClient() as client:
+    async with SiraClient() as client:
         print("\n[Turn 1] User: Hello!")
-        print("TouchStone: ", end="")
+        print("Sira: ", end="")
         async for chunk in client.chat("Hello!"):
             print(chunk, end="", flush=True)
         print("\n")
 
         print("[Turn 2] User: What should I work on today?")
-        print("TouchStone: ", end="")
+        print("Sira: ", end="")
         async for chunk in client.chat("What should I work on today?"):
             print(chunk, end="", flush=True)
         print("\n")
 
         print("[Turn 3] User: I want to write a book about productivity")
-        print("TouchStone: ", end="")
+        print("Sira: ", end="")
         async for chunk in client.chat("I want to write a book about productivity"):
             print(chunk, end="", flush=True)
         print("\n")

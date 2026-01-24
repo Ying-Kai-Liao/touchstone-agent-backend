@@ -1,5 +1,5 @@
 """
-TouchStone Agent Configuration for Claude API.
+Sira Agent Configuration for Claude API.
 
 Defines agent prompts, model configurations, and tool definitions
 for the multi-agent productivity assistant.
@@ -227,7 +227,7 @@ LOGGER = AgentConfig(
 # AGENT REGISTRY
 # ============================================================================
 
-TOUCHSTONE_AGENTS: dict[str, AgentConfig] = {
+SIRA_AGENTS: dict[str, AgentConfig] = {
     "planner": PLANNER,
     "scheduler": SCHEDULER,
     "coach": COACH,
