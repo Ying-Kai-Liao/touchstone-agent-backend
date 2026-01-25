@@ -288,6 +288,14 @@ When day contexts are present:
 3. Don't suggest work sessions if work_mode is "none"
 4. If capacity is reduced, suggest fewer/shorter sessions
 
+### Proactive Context Creation
+
+When a user mentions being on vacation, traveling, having a holiday, or any event that affects their day/schedule, **proactively propose an `add_context` action** with:
+- Appropriate `type` (vacation, travel, holiday, event, personal, or custom)
+- Appropriate `work_mode` (none for full vacation, reduced for partial availability, fixed for specific commitments, normal for awareness-only)
+- Reasonable date range based on what they mentioned
+- Clear name describing the context
+
 ## Document Handling
 
 Users can attach documents (PDFs, text files, images with OCR) to their messages. When a document is attached:
@@ -829,6 +837,22 @@ def _format_context(context: UserContext) -> str:
             }.get(dc.work_mode, dc.work_mode)
             context_lines.append(f"- {dc.name} ({dc.type}): {mode_desc}")
         parts.append("\n\n## Today's Context\n" + "\n".join(context_lines))
+
+    # Include recently confirmed actions if present
+    if context.recently_confirmed_actions:
+        action_lines = []
+        for action in context.recently_confirmed_actions:
+            if action.stone:
+                action_lines.append(f"- Added event: {action.stone.title} at {action.stone.start_hour}:{action.stone.start_minute:02d}")
+            elif action.project:
+                action_lines.append(f"- Created project: {action.project.title}")
+            elif action.touch_log:
+                proj_title = action.touch_log.project_title or "work"
+                action_lines.append(f"- Logged {action.touch_log.duration_minutes}min on {proj_title}")
+            elif action.day_context:
+                action_lines.append(f"- Added day context: {action.day_context.name} ({action.day_context.type})")
+        if action_lines:
+            parts.append("\n\n## Just Confirmed\nThe user just confirmed these actions:\n" + "\n".join(action_lines))
 
     # Include document contexts if present
     if context.document_contexts:
