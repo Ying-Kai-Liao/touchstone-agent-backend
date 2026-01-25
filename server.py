@@ -838,6 +838,22 @@ def _format_context(context: UserContext) -> str:
             context_lines.append(f"- {dc.name} ({dc.type}): {mode_desc}")
         parts.append("\n\n## Today's Context\n" + "\n".join(context_lines))
 
+    # Include recently confirmed actions if present
+    if context.recently_confirmed_actions:
+        action_lines = []
+        for action in context.recently_confirmed_actions:
+            if action.stone:
+                action_lines.append(f"- Added event: {action.stone.title} at {action.stone.start_hour}:{action.stone.start_minute:02d}")
+            elif action.project:
+                action_lines.append(f"- Created project: {action.project.title}")
+            elif action.touch_log:
+                proj_title = action.touch_log.project_title or "work"
+                action_lines.append(f"- Logged {action.touch_log.duration_minutes}min on {proj_title}")
+            elif action.day_context:
+                action_lines.append(f"- Added day context: {action.day_context.name} ({action.day_context.type})")
+        if action_lines:
+            parts.append("\n\n## Just Confirmed\nThe user just confirmed these actions:\n" + "\n".join(action_lines))
+
     # Include document contexts if present
     if context.document_contexts:
         doc_sections = []

@@ -152,6 +152,10 @@ class UserContext(BaseModel):
         default_factory=list,
         description="Day contexts (holidays, vacations, etc.) affecting today's scheduling"
     )
+    recently_confirmed_actions: list[PendingAction] = Field(
+        default_factory=list,
+        description="Actions that were just confirmed by user (for context continuity)"
+    )
 
 
 # ============================================================================
