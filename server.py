@@ -288,6 +288,14 @@ When day contexts are present:
 3. Don't suggest work sessions if work_mode is "none"
 4. If capacity is reduced, suggest fewer/shorter sessions
 
+### Proactive Context Creation
+
+When a user mentions being on vacation, traveling, having a holiday, or any event that affects their day/schedule, **proactively propose an `add_context` action** with:
+- Appropriate `type` (vacation, travel, holiday, event, personal, or custom)
+- Appropriate `work_mode` (none for full vacation, reduced for partial availability, fixed for specific commitments, normal for awareness-only)
+- Reasonable date range based on what they mentioned
+- Clear name describing the context
+
 ## Document Handling
 
 Users can attach documents (PDFs, text files, images with OCR) to their messages. When a document is attached:

@@ -79,12 +79,25 @@ class PendingTouchLog(BaseModel):
     note: str | None = None
 
 
+class PendingDayContext(BaseModel):
+    """A day context (vacation, holiday, etc.) waiting for user confirmation."""
+    temp_id: str
+    name: str
+    start_date: str = Field(description="ISO date string (YYYY-MM-DD)")
+    end_date: str = Field(description="ISO date string (YYYY-MM-DD)")
+    type: str = Field(description="holiday, vacation, travel, event, personal, custom")
+    work_mode: str = Field(description="none, reduced, fixed, normal")
+    capacity_percent: int = Field(ge=0, le=100, default=50, description="Work capacity percentage (0-100)")
+    fixed_task_description: str | None = Field(default=None, description="Task description for fixed work mode")
+
+
 class PendingAction(BaseModel):
     """Union of all possible pending actions."""
-    action_type: str = Field(description="add_stone, add_project, log_work")
+    action_type: str = Field(description="add_stone, add_project, log_work, add_context")
     stone: PendingStone | None = None
     project: PendingProject | None = None
     touch_log: PendingTouchLog | None = None
+    day_context: PendingDayContext | None = None
 
 
 # ============================================================================
